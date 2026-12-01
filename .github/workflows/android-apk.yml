@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build-android:
-    name: Build Prime Motion Android APK
+    name: Build Prime Motion ARM64 APK
     runs-on: ubuntu-latest
     timeout-minutes: 350
     container: debian:trixie
@@ -21,9 +21,7 @@ jobs:
     env:
       DEBIAN_FRONTEND: noninteractive
       ANDROID_HOME: /opt/android-sdk
-      ANDROID_SDK_ROOT: /opt/android-sdk
       ANDROID_NDK: /opt/android-sdk/ndk/30.0.16248370
-      JOBS: 2
 
     steps:
       - name: Install build tools
@@ -31,116 +29,107 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            git ca-certificates curl unzip xz-utils bzip2 python3 \
+            bash git ca-certificates curl unzip xz-utils bzip2 python3 \
             build-essential clang lld ninja-build openjdk-21-jdk-headless
 
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Join ZIP parts and extract project
+      - name: Reassemble and validate ZIP
         shell: bash
         run: |
           set -euo pipefail
 
-          for part in \
-            PrimeMotion.part00 \
-            PrimeMotion.part01 \
-            PrimeMotion.part02 \
-            PrimeMotion.part03; do
-            if [ ! -s "$part" ]; then
+          for part in PrimeMotion.part00 PrimeMotion.part01 PrimeMotion.part02 PrimeMotion.part03; do
+            if [[ ! -s "$GITHUB_WORKSPACE/$part" ]]; then
               echo "ERROR: Missing ZIP part: $part"
               exit 1
             fi
           done
 
           cat \
-            PrimeMotion.part00 \
-            PrimeMotion.part01 \
-            PrimeMotion.part02 \
-            PrimeMotion.part03 \
+            "$GITHUB_WORKSPACE/PrimeMotion.part00" \
+            "$GITHUB_WORKSPACE/PrimeMotion.part01" \
+            "$GITHUB_WORKSPACE/PrimeMotion.part02" \
+            "$GITHUB_WORKSPACE/PrimeMotion.part03" \
             > /tmp/PrimeMotion_Rebranded.zip
 
           unzip -tq /tmp/PrimeMotion_Rebranded.zip
-          mkdir -p /tmp/prime-motion-extracted
-          unzip -q /tmp/PrimeMotion_Rebranded.zip -d /tmp/prime-motion-extracted
+          mkdir -p /tmp/prime-motion-archive
+          unzip -q /tmp/PrimeMotion_Rebranded.zip -d /tmp/prime-motion-archive
 
-          PROJECT_DIR=""
-          while IFS= read -r settings_file; do
-            candidate="${settings_file%/settings.gradle.kts}"
-            if [ -f "$candidate/gradlew" ] && \
-               [ -f "$candidate/android/build.gradle.kts" ] && \
-               [ -f "$candidate/tools/build_skia.sh ]; then
-              PROJECT_DIR="$candidate"
-              break
-            fi
-          done < <(find /tmp/prime-motion-extracted \
-            -type f -name settings.gradle.kts \
-            -not -path '*/.gradle/*' | sort)
+          test -f /tmp/prime-motion-archive/PrimeMotion/settings.gradle.kts
+          test -f /tmp/prime-motion-archive/PrimeMotion/gradlew
 
-          if [ -z "$PROJECT_DIR" ]; then
-            echo "ERROR: Root Android project not found!"
-            find /tmp/prime-motion-extracted -name settings.gradle.kts -print
-            exit 1
-          fi
-
-          echo "Found project: $PROJECT_DIR"
-          cp -a "$PROJECT_DIR/." "$GITHUB_WORKSPACE/"
-
-          rm -f PrimeMotion.part00 PrimeMotion.part01 \
-                PrimeMotion.part02 PrimeMotion.part03
-
-      - name: Verify project structure
+      - name: Checkout original source and pinned submodules
+        shell: bash
         run: |
-          set -eux
+          set -euo pipefail
+
+          SOURCE_DIR="$GITHUB_WORKSPACE/PrimeMotionSource"
+          UPSTREAM_COMMIT="3fc307eb166f91747d4fd90a08c8967c25f4a6f6"
+
+          git clone --no-checkout \
+            https://github.com/Comett1225/AbsentMotion.git "$SOURCE_DIR"
+
+          git -C "$SOURCE_DIR" fetch --depth 1 origin "$UPSTREAM_COMMIT"
+          git -C "$SOURCE_DIR" checkout --detach FETCH_HEAD
+
+          git -C "$SOURCE_DIR" submodule sync --recursive
+          git -C "$SOURCE_DIR" submodule update --init --recursive
+
+      - name: Apply Prime Motion branding
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cp -a /tmp/prime-motion-archive/PrimeMotion/. \
+            "$GITHUB_WORKSPACE/PrimeMotionSource/"
+
+          cd "$GITHUB_WORKSPACE/PrimeMotionSource"
+
           test -f settings.gradle.kts
           test -f gradlew
           test -f android/build.gradle.kts
           test -f tools/build_skia.sh
           test -f shared/cpp/CMakeLists.txt
-          test -f .gitmodules
-          chmod +x ./gradlew
+          test -f third_party/whisper.cpp/CMakeLists.txt
+          test -f third_party/ncnn/CMakeLists.txt
+          test -f third_party/FFamp/third_party/build_android.sh
+
+          chmod +x gradlew
 
       - name: Install Android SDK and NDK
+        working-directory: /
         run: |
-          set -eux
+          set -euo pipefail
+
           mkdir -p "$ANDROID_HOME/cmdline-tools"
 
           curl -fsSL -o /tmp/cmdline-tools.zip \
             https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
 
+          echo '2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  /tmp/cmdline-tools.zip' | sha256sum -c -
+
           unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools
+
           mv /tmp/cmdline-tools/cmdline-tools \
             "$ANDROID_HOME/cmdline-tools/latest"
 
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
 
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            platform-tools \
-            'platforms;android-37.0' \
-            'build-tools;37.0.0' \
-            'cmake;3.31.6' \
-            'ndk;30.0.16248370'
-
-      - name: Download native dependencies
-        run: |
-          set -eux
-          mkdir -p third_party
-
-          git clone --depth 1 --recurse-submodules \
-            https://github.com/ggml-org/whisper.cpp.git \
-            third_party/whisper.cpp
-
-          git clone --depth 1 --recurse-submodules \
-            https://github.com/Tencent/ncnn.git \
-            third_party/ncnn
-
-          git clone --depth 1 --recurse-submodules \
-            https://github.com/Comett1225/FFamp.git \
-            third_party/FFamp
+            "platform-tools" \
+            "platforms;android-37.0" \
+            "build-tools;37.0.0" \
+            "cmake;3.31.6" \
+            "ndk;30.0.16248370"
 
       - name: Prepare source
+        working-directory: PrimeMotionSource
         run: |
-          set -eux
+          set -euo pipefail
+
           rm -rf \
             third_party/whisper.cpp/models \
             third_party/whisper.cpp/examples \
@@ -153,16 +142,25 @@ jobs:
           echo 'org.gradle.java.home=/usr/lib/jvm/java-21-openjdk-amd64' >> gradle.properties
 
       - name: Build Skia
+        working-directory: PrimeMotionSource
         run: tools/build_skia.sh compat
 
       - name: Build FFamp
+        working-directory: PrimeMotionSource
         run: third_party/FFamp/third_party/build_android.sh build/ffamp-android
 
-      - name: Build APK
-        run: ./gradlew :app:assembleCompatRelease --no-daemon --stacktrace
+      - name: Build Prime Motion APK
+        working-directory: PrimeMotionSource
+        run: |
+          ./gradlew :app:assembleCompatRelease \
+            --no-daemon \
+            --stacktrace
 
       - name: Verify APK
+        working-directory: PrimeMotionSource
         run: |
+          set -euo pipefail
+
           python3 tools/apk_check.py --unsigned \
             android/build/outputs/apk/compat/release/*.apk
 
@@ -172,7 +170,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: PrimeMotion-Android-APK
-          path: android/build/outputs/apk/compat/release/*.apk
+          name: PrimeMotion-Android-ARM64-APK
+          path: PrimeMotionSource/android/build/outputs/apk/compat/release/*.apk
           if-no-files-found: error
           retention-days: 14
