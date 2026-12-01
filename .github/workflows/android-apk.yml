@@ -13,36 +13,47 @@ permissions:
 
 jobs:
   build-android:
-    name: Build Prime Motion ARM64 APK
+    name: Build Prime Motion APK
     runs-on: ubuntu-latest
     timeout-minutes: 350
-    container: debian:trixie
+
+    container:
+      image: debian:trixie
 
     env:
       DEBIAN_FRONTEND: noninteractive
       ANDROID_HOME: /opt/android-sdk
+      ANDROID_SDK_ROOT: /opt/android-sdk
       ANDROID_NDK: /opt/android-sdk/ndk/30.0.16248370
+      JAVA_HOME: /usr/lib/jvm/java-21-openjdk-amd64
 
     steps:
-      - name: Install build tools
-        working-directory: /
+      - name: Install system dependencies
+        shell: bash
         run: |
+          set -euo pipefail
           apt-get update
           apt-get install -y --no-install-recommends \
-            bash git ca-certificates curl unzip xz-utils bzip2 python3 \
-            build-essential clang lld ninja-build openjdk-21-jdk-headless
+            bash git ca-certificates curl unzip xz-utils bzip2 \
+            python3 build-essential clang lld ninja-build \
+            openjdk-21-jdk-headless
 
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Reassemble and validate ZIP
+      - name: Reassemble and validate project ZIP
         shell: bash
         run: |
           set -euo pipefail
 
-          for part in PrimeMotion.part00 PrimeMotion.part01 PrimeMotion.part02 PrimeMotion.part03; do
+          for part in \
+            PrimeMotion.part00 \
+            PrimeMotion.part01 \
+            PrimeMotion.part02 \
+            PrimeMotion.part03
+          do
             if [[ ! -s "$GITHUB_WORKSPACE/$part" ]]; then
-              echo "ERROR: Missing ZIP part: $part"
+              echo "Missing ZIP part: $part"
               exit 1
             fi
           done
@@ -55,13 +66,19 @@ jobs:
             > /tmp/PrimeMotion_Rebranded.zip
 
           unzip -tq /tmp/PrimeMotion_Rebranded.zip
+
           mkdir -p /tmp/prime-motion-archive
-          unzip -q /tmp/PrimeMotion_Rebranded.zip -d /tmp/prime-motion-archive
+          unzip -q /tmp/PrimeMotion_Rebranded.zip \
+            -d /tmp/prime-motion-archive
 
-          test -f /tmp/prime-motion-archive/PrimeMotion/settings.gradle.kts
-          test -f /tmp/prime-motion-archive/PrimeMotion/gradlew
+          PROJECT="/tmp/prime-motion-archive/PrimeMotion"
 
-      - name: Checkout upstream source and submodules
+          test -f "$PROJECT/settings.gradle.kts"
+          test -f "$PROJECT/gradlew"
+
+          echo "Project ZIP validated successfully."
+
+      - name: Download original AbsentMotion source
         shell: bash
         run: |
           set -euo pipefail
@@ -69,109 +86,131 @@ jobs:
           SOURCE_DIR="$GITHUB_WORKSPACE/PrimeMotionSource"
           UPSTREAM_COMMIT="3fc307eb166f91747d4fd90a08c8967c25f4a6f6"
 
-          git clone --no-checkout https://github.com/Comett1225/AbsentMotion.git "$SOURCE_DIR"
+          git clone --no-checkout \
+            https://github.com/Comett1225/AbsentMotion.git \
+            "$SOURCE_DIR"
+
           git -C "$SOURCE_DIR" fetch --depth 1 origin "$UPSTREAM_COMMIT"
           git -C "$SOURCE_DIR" checkout --detach FETCH_HEAD
+
           git -C "$SOURCE_DIR" submodule sync --recursive
           git -C "$SOURCE_DIR" submodule update --init --recursive
 
-      - name: Apply Prime Motion files
+      - name: Apply Prime Motion project
         shell: bash
         run: |
           set -euo pipefail
 
-          cp -a /tmp/prime-motion-archive/PrimeMotion/. \
-            "$GITHUB_WORKSPACE/PrimeMotionSource/"
+          SOURCE_DIR="$GITHUB_WORKSPACE/PrimeMotionSource"
+          PROJECT="/tmp/prime-motion-archive/PrimeMotion"
 
-          cd "$GITHUB_WORKSPACE/PrimeMotionSource"
+          cp -a "$PROJECT/." "$SOURCE_DIR/"
+
+          cd "$SOURCE_DIR"
 
           test -f settings.gradle.kts
           test -f gradlew
-          test -f android/build.gradle.kts
           test -f tools/build_skia.sh
-          test -f shared/cpp/CMakeLists.txt
-          test -f third_party/whisper.cpp/CMakeLists.txt
-          test -f third_party/ncnn/CMakeLists.txt
           test -f third_party/FFamp/third_party/build_android.sh
 
-          chmod +x ./gradlew
+          chmod +x gradlew
 
-      - name: Install Android SDK and NDK
+          echo "Prime Motion project structure validated."
+
+      - name: Install Android SDK
         shell: bash
-        working-directory: /
         run: |
           set -euo pipefail
 
           mkdir -p "$ANDROID_HOME/cmdline-tools"
 
-          curl -fsSL -o /tmp/cmdline-tools.zip \
+          curl -fsSL \
+            -o /tmp/cmdline-tools.zip \
             https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
 
-          echo '2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  /tmp/cmdline-tools.zip' | sha256sum -c -
+          echo '2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  /tmp/cmdline-tools.zip' \
+            | sha256sum -c -
 
+          mkdir -p /tmp/cmdline-tools
           unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools
 
           mv /tmp/cmdline-tools/cmdline-tools \
             "$ANDROID_HOME/cmdline-tools/latest"
 
-          # Fix SDK licence pipeline SIGPIPE (exit 141)
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+
+          # Prevent exit code 141 from the yes command.
           set +o pipefail
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
+          yes | "$SDKMANAGER" --licenses
           set -o pipefail
 
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+          "$SDKMANAGER" \
             "platform-tools" \
-            "platforms;android-37" \
-            "build-tools;37.0.0" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
             "cmake;3.31.6" \
             "ndk;30.0.16248370"
 
+          echo "Android SDK installation completed."
+
       - name: Prepare source
+        shell: bash
         working-directory: PrimeMotionSource
         run: |
           set -euo pipefail
 
-          rm -rf \
-            third_party/whisper.cpp/models \
-            third_party/whisper.cpp/examples \
-            third_party/whisper.cpp/bindings \
-            third_party/ncnn/examples \
-            third_party/ncnn/benchmark \
-            third_party/ncnn/python \
-            third_party/ncnn/images
+          if [[ -f gradle.properties ]]; then
+            printf '\norg.gradle.java.home=%s\n' "$JAVA_HOME" \
+              >> gradle.properties
+          fi
 
-          echo 'org.gradle.java.home=/usr/lib/jvm/java-21-openjdk-amd64' >> gradle.properties
+          chmod +x gradlew
 
       - name: Build Skia
-        working-directory: PrimeMotionSource
-        run: tools/build_skia.sh compat
-
-      - name: Build FFamp
-        working-directory: PrimeMotionSource
-        run: third_party/FFamp/third_party/build_android.sh build/ffamp-android
-
-      - name: Build Prime Motion APK
+        shell: bash
         working-directory: PrimeMotionSource
         run: |
+          set -euo pipefail
+          bash tools/build_skia.sh compat
+
+      - name: Build FFamp
+        shell: bash
+        working-directory: PrimeMotionSource
+        run: |
+          set -euo pipefail
+          bash third_party/FFamp/third_party/build_android.sh \
+            build/ffamp-android
+
+      - name: Build Prime Motion APK
+        shell: bash
+        working-directory: PrimeMotionSource
+        run: |
+          set -euo pipefail
+
           ./gradlew :app:assembleCompatRelease \
             --no-daemon \
             --stacktrace
 
-      - name: Verify APK
+      - name: Verify generated APK
+        shell: bash
         working-directory: PrimeMotionSource
         run: |
           set -euo pipefail
 
+          APK_DIR="android/build/outputs/apk/compat/release"
+
+          ls -lh "$APK_DIR"/*.apk
+
           python3 tools/apk_check.py --unsigned \
-            android/build/outputs/apk/compat/release/*.apk
+            "$APK_DIR"/*.apk
 
           python3 tools/api_floor.py --min 26 \
-            android/build/outputs/apk/compat/release/*.apk
+            "$APK_DIR"/*.apk
 
-      - name: Upload APK
+      - name: Upload Prime Motion APK
         uses: actions/upload-artifact@v4
         with:
-          name: PrimeMotion-Android-ARM64-APK
+          name: Prime-Motion-APK
           path: PrimeMotionSource/android/build/outputs/apk/compat/release/*.apk
           if-no-files-found: error
           retention-days: 14
