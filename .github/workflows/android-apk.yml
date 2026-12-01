@@ -1,0 +1,157 @@
+name: Prime Motion APK Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+jobs:
+  build-android:
+    name: Build Prime Motion Android APK (ARM64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    container: debian:trixie
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      ANDROID_HOME: /opt/android-sdk
+      ANDROID_SDK_ROOT: /opt/android-sdk
+      ANDROID_NDK: /opt/android-sdk/ndk/30.0.16248370
+      JOBS: 2
+
+    steps:
+      - name: Install build tools
+        working-directory: /
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            git ca-certificates curl unzip xz-utils bzip2 python3 \
+            build-essential clang lld ninja-build openjdk-21-jdk-headless
+
+      - name: Checkout repository (split ZIP parts + workflow)
+        uses: actions/checkout@v4
+
+      - name: Join ZIP parts and extract Prime Motion project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for part in \
+            PrimeMotion.part00 \
+            PrimeMotion.part01 \
+            PrimeMotion.part02 \
+            PrimeMotion.part03; do
+            if [ ! -s "$part" ]; then
+              echo "ERROR: Missing or empty ZIP part: $part"
+              exit 1
+            fi
+          done
+
+          cat \
+            PrimeMotion.part00 \
+            PrimeMotion.part01 \
+            PrimeMotion.part02 \
+            PrimeMotion.part03 \
+            > /tmp/PrimeMotion_Rebranded.zip
+
+          unzip -tq /tmp/PrimeMotion_Rebranded.zip
+          mkdir -p /tmp/prime-motion-extracted
+          unzip -q /tmp/PrimeMotion_Rebranded.zip -d /tmp/prime-motion-extracted
+
+          PROJECT_DIR="$(find /tmp/prime-motion-extracted \
+            -type f -name settings.gradle.kts \
+            -not -path '*/.gradle/*' \
+            -print -quit | xargs -r dirname)"
+
+          if [ -z "$PROJECT_DIR" ] || [ ! -f "$PROJECT_DIR/gradlew" ]; then
+            echo "ERROR: Could not find the Gradle project inside the ZIP."
+            exit 1
+          fi
+
+          echo "Found project at: $PROJECT_DIR"
+          cp -a "$PROJECT_DIR/." "$GITHUB_WORKSPACE/"
+          rm -f PrimeMotion.part00 PrimeMotion.part01 PrimeMotion.part02 PrimeMotion.part03
+
+      - name: Verify project structure
+        run: |
+          set -eux
+          test -f settings.gradle.kts
+          test -f gradlew
+          test -f android/build.gradle.kts
+          test -f tools/build_skia.sh
+          test -f shared/cpp/CMakeLists.txt
+          test -f .gitmodules
+          chmod +x ./gradlew
+          echo "Prime Motion project structure is ready."
+
+      - name: Install Android SDK and NDK
+        run: |
+          set -eux
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl -fsSL -o /tmp/cmdline-tools.zip \
+            https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          echo '2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  /tmp/cmdline-tools.zip' | sha256sum -c -
+          unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools
+          mv /tmp/cmdline-tools/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            platform-tools \
+            'platforms;android-37.0' \
+            'build-tools;37.0.0' \
+            'cmake;3.31.6' \
+            'ndk;30.0.16248370'
+
+      - name: Download required Git submodule sources
+        run: |
+          set -eux
+          mkdir -p third_party
+          git clone --depth 1 --recurse-submodules \
+            https://github.com/ggml-org/whisper.cpp.git \
+            third_party/whisper.cpp
+          git clone --depth 1 --recurse-submodules \
+            https://github.com/Tencent/ncnn.git \
+            third_party/ncnn
+          git clone --depth 1 --recurse-submodules \
+            https://github.com/Comett1225/FFamp.git \
+            third_party/FFamp
+
+      - name: Prepare source for the compatibility build
+        run: |
+          set -eux
+          rm -rf \
+            third_party/whisper.cpp/models \
+            third_party/whisper.cpp/examples \
+            third_party/whisper.cpp/bindings \
+            third_party/ncnn/examples \
+            third_party/ncnn/benchmark \
+            third_party/ncnn/python \
+            third_party/ncnn/images
+          echo 'org.gradle.java.home=/usr/lib/jvm/java-21-openjdk-amd64' >> gradle.properties
+
+      - name: Build Skia for Android compatibility
+        run: tools/build_skia.sh compat
+
+      - name: Build FFamp Xvid library
+        run: third_party/FFamp/third_party/build_android.sh build/ffamp-android
+
+      - name: Build Prime Motion APK
+        run: ./gradlew :app:assembleCompatRelease --no-daemon --stacktrace
+
+      - name: Verify APK
+        run: |
+          set -eux
+          python3 tools/apk_check.py --unsigned android/build/outputs/apk/compat/release/*.apk
+          python3 tools/api_floor.py --min 26 android/build/outputs/apk/compat/release/*.apk
+
+      - name: Upload Prime Motion APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: PrimeMotion-Android-ARM64-APK
+          path: android/build/outputs/apk/compat/release/*.apk
+          if-no-files-found: error
+          retention-days: 14
+          
