@@ -61,7 +61,7 @@ jobs:
           test -f /tmp/prime-motion-archive/PrimeMotion/settings.gradle.kts
           test -f /tmp/prime-motion-archive/PrimeMotion/gradlew
 
-      - name: Checkout original source and pinned submodules
+      - name: Checkout upstream source and submodules
         shell: bash
         run: |
           set -euo pipefail
@@ -69,16 +69,13 @@ jobs:
           SOURCE_DIR="$GITHUB_WORKSPACE/PrimeMotionSource"
           UPSTREAM_COMMIT="3fc307eb166f91747d4fd90a08c8967c25f4a6f6"
 
-          git clone --no-checkout \
-            https://github.com/Comett1225/AbsentMotion.git "$SOURCE_DIR"
-
+          git clone --no-checkout https://github.com/Comett1225/AbsentMotion.git "$SOURCE_DIR"
           git -C "$SOURCE_DIR" fetch --depth 1 origin "$UPSTREAM_COMMIT"
           git -C "$SOURCE_DIR" checkout --detach FETCH_HEAD
-
           git -C "$SOURCE_DIR" submodule sync --recursive
           git -C "$SOURCE_DIR" submodule update --init --recursive
 
-      - name: Apply Prime Motion branding
+      - name: Apply Prime Motion files
         shell: bash
         run: |
           set -euo pipefail
@@ -97,9 +94,10 @@ jobs:
           test -f third_party/ncnn/CMakeLists.txt
           test -f third_party/FFamp/third_party/build_android.sh
 
-          chmod +x gradlew
+          chmod +x ./gradlew
 
       - name: Install Android SDK and NDK
+        shell: bash
         working-directory: /
         run: |
           set -euo pipefail
@@ -116,11 +114,14 @@ jobs:
           mv /tmp/cmdline-tools/cmdline-tools \
             "$ANDROID_HOME/cmdline-tools/latest"
 
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          # Fix SDK licence pipeline SIGPIPE (exit 141)
+          set +o pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
+          set -o pipefail
 
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "platform-tools" \
-            "platforms;android-37.0" \
+            "platforms;android-37" \
             "build-tools;37.0.0" \
             "cmake;3.31.6" \
             "ndk;30.0.16248370"
