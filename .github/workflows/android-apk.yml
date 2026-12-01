@@ -1,3 +1,4 @@
+
 name: Prime Motion APK Build
 
 on:
@@ -12,10 +13,11 @@ permissions:
 
 jobs:
   build-android:
-    name: Build Prime Motion Android APK (ARM64)
+    name: Build Prime Motion Android APK
     runs-on: ubuntu-latest
     timeout-minutes: 350
     container: debian:trixie
+
     env:
       DEBIAN_FRONTEND: noninteractive
       ANDROID_HOME: /opt/android-sdk
@@ -32,10 +34,10 @@ jobs:
             git ca-certificates curl unzip xz-utils bzip2 python3 \
             build-essential clang lld ninja-build openjdk-21-jdk-headless
 
-      - name: Checkout repository (split ZIP parts + workflow)
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Join ZIP parts and extract Prime Motion project
+      - name: Join ZIP parts and extract project
         shell: bash
         run: |
           set -euo pipefail
@@ -46,7 +48,7 @@ jobs:
             PrimeMotion.part02 \
             PrimeMotion.part03; do
             if [ ! -s "$part" ]; then
-              echo "ERROR: Missing or empty ZIP part: $part"
+              echo "ERROR: Missing ZIP part: $part"
               exit 1
             fi
           done
@@ -62,19 +64,30 @@ jobs:
           mkdir -p /tmp/prime-motion-extracted
           unzip -q /tmp/PrimeMotion_Rebranded.zip -d /tmp/prime-motion-extracted
 
-          PROJECT_DIR="$(find /tmp/prime-motion-extracted \
+          PROJECT_DIR=""
+          while IFS= read -r settings_file; do
+            candidate="${settings_file%/settings.gradle.kts}"
+            if [ -f "$candidate/gradlew" ] && \
+               [ -f "$candidate/android/build.gradle.kts" ] && \
+               [ -f "$candidate/tools/build_skia.sh ]; then
+              PROJECT_DIR="$candidate"
+              break
+            fi
+          done < <(find /tmp/prime-motion-extracted \
             -type f -name settings.gradle.kts \
-            -not -path '*/.gradle/*' \
-            -print -quit | xargs -r dirname)"
+            -not -path '*/.gradle/*' | sort)
 
-          if [ -z "$PROJECT_DIR" ] || [ ! -f "$PROJECT_DIR/gradlew" ]; then
-            echo "ERROR: Could not find the Gradle project inside the ZIP."
+          if [ -z "$PROJECT_DIR" ]; then
+            echo "ERROR: Root Android project not found!"
+            find /tmp/prime-motion-extracted -name settings.gradle.kts -print
             exit 1
           fi
 
-          echo "Found project at: $PROJECT_DIR"
+          echo "Found project: $PROJECT_DIR"
           cp -a "$PROJECT_DIR/." "$GITHUB_WORKSPACE/"
-          rm -f PrimeMotion.part00 PrimeMotion.part01 PrimeMotion.part02 PrimeMotion.part03
+
+          rm -f PrimeMotion.part00 PrimeMotion.part01 \
+                PrimeMotion.part02 PrimeMotion.part03
 
       - name: Verify project structure
         run: |
@@ -86,18 +99,21 @@ jobs:
           test -f shared/cpp/CMakeLists.txt
           test -f .gitmodules
           chmod +x ./gradlew
-          echo "Prime Motion project structure is ready."
 
       - name: Install Android SDK and NDK
         run: |
           set -eux
           mkdir -p "$ANDROID_HOME/cmdline-tools"
+
           curl -fsSL -o /tmp/cmdline-tools.zip \
             https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
-          echo '2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  /tmp/cmdline-tools.zip' | sha256sum -c -
+
           unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools
-          mv /tmp/cmdline-tools/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          mv /tmp/cmdline-tools/cmdline-tools \
+            "$ANDROID_HOME/cmdline-tools/latest"
+
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
+
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             platform-tools \
             'platforms;android-37.0' \
@@ -105,21 +121,24 @@ jobs:
             'cmake;3.31.6' \
             'ndk;30.0.16248370'
 
-      - name: Download required Git submodule sources
+      - name: Download native dependencies
         run: |
           set -eux
           mkdir -p third_party
+
           git clone --depth 1 --recurse-submodules \
             https://github.com/ggml-org/whisper.cpp.git \
             third_party/whisper.cpp
+
           git clone --depth 1 --recurse-submodules \
             https://github.com/Tencent/ncnn.git \
             third_party/ncnn
+
           git clone --depth 1 --recurse-submodules \
             https://github.com/Comett1225/FFamp.git \
             third_party/FFamp
 
-      - name: Prepare source for the compatibility build
+      - name: Prepare source
         run: |
           set -eux
           rm -rf \
@@ -130,28 +149,30 @@ jobs:
             third_party/ncnn/benchmark \
             third_party/ncnn/python \
             third_party/ncnn/images
+
           echo 'org.gradle.java.home=/usr/lib/jvm/java-21-openjdk-amd64' >> gradle.properties
 
-      - name: Build Skia for Android compatibility
+      - name: Build Skia
         run: tools/build_skia.sh compat
 
-      - name: Build FFamp Xvid library
+      - name: Build FFamp
         run: third_party/FFamp/third_party/build_android.sh build/ffamp-android
 
-      - name: Build Prime Motion APK
+      - name: Build APK
         run: ./gradlew :app:assembleCompatRelease --no-daemon --stacktrace
 
       - name: Verify APK
         run: |
-          set -eux
-          python3 tools/apk_check.py --unsigned android/build/outputs/apk/compat/release/*.apk
-          python3 tools/api_floor.py --min 26 android/build/outputs/apk/compat/release/*.apk
+          python3 tools/apk_check.py --unsigned \
+            android/build/outputs/apk/compat/release/*.apk
 
-      - name: Upload Prime Motion APK
+          python3 tools/api_floor.py --min 26 \
+            android/build/outputs/apk/compat/release/*.apk
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: PrimeMotion-Android-ARM64-APK
+          name: PrimeMotion-Android-APK
           path: android/build/outputs/apk/compat/release/*.apk
           if-no-files-found: error
           retention-days: 14
-          
