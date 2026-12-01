@@ -52,10 +52,10 @@ jobs:
             PrimeMotion.part02 \
             PrimeMotion.part03
           do
-            if [[ ! -s "$GITHUB_WORKSPACE/$part" ]]; then
+            test -s "$GITHUB_WORKSPACE/$part" || {
               echo "Missing ZIP part: $part"
               exit 1
-            fi
+            }
           done
 
           cat \
@@ -76,7 +76,7 @@ jobs:
           test -f "$PROJECT/settings.gradle.kts"
           test -f "$PROJECT/gradlew"
 
-          echo "Project ZIP validated successfully."
+          echo "Prime Motion ZIP validated."
 
       - name: Download original AbsentMotion source
         shell: bash
@@ -115,9 +115,7 @@ jobs:
 
           chmod +x gradlew
 
-          echo "Prime Motion project structure validated."
-
-      - name: Install Android SDK
+      - name: Install Android SDK and NDK
         shell: bash
         run: |
           set -euo pipefail
@@ -139,7 +137,7 @@ jobs:
 
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 
-          # Prevent exit code 141 from the yes command.
+          # Avoid the previous exit code 141 issue.
           set +o pipefail
           yes | "$SDKMANAGER" --licenses
           set -o pipefail
@@ -151,7 +149,16 @@ jobs:
             "cmake;3.31.6" \
             "ndk;30.0.16248370"
 
-          echo "Android SDK installation completed."
+          test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2"
+
+          # Compatibility path required by apk_check.py.
+          rm -rf "$ANDROID_HOME/build-tools/37.0.0"
+          ln -s "$ANDROID_HOME/build-tools/35.0.0" \
+            "$ANDROID_HOME/build-tools/37.0.0"
+
+          test -x "$ANDROID_HOME/build-tools/37.0.0/aapt2"
+
+          echo "Android SDK setup completed."
 
       - name: Prepare source
         shell: bash
@@ -191,23 +198,29 @@ jobs:
             --no-daemon \
             --stacktrace
 
-      - name: Verify generated APK
+      - name: Verify APK
         shell: bash
         working-directory: PrimeMotionSource
         run: |
           set -euo pipefail
 
           APK_DIR="android/build/outputs/apk/compat/release"
+          APK="$APK_DIR/app-compat-release-unsigned.apk"
 
-          ls -lh "$APK_DIR"/*.apk
+          test -s "$APK"
 
-          python3 tools/apk_check.py --unsigned \
-            "$APK_DIR"/*.apk
+          echo "APK found:"
+          ls -lh "$APK"
 
-          python3 tools/api_floor.py --min 26 \
-            "$APK_DIR"/*.apk
+          test -x "$ANDROID_HOME/build-tools/37.0.0/aapt2"
+
+          python3 tools/apk_check.py --unsigned "$APK"
+          python3 tools/api_floor.py --min 26 "$APK"
+
+          echo "APK verification completed."
 
       - name: Upload Prime Motion APK
+        if: always() && !cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: Prime-Motion-APK
