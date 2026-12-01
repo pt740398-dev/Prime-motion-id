@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build-android:
-    name: Build Prime Motion APK
+    name: Build and Sign Prime Motion APK
     runs-on: ubuntu-latest
     timeout-minutes: 350
 
@@ -76,8 +76,6 @@ jobs:
           test -f "$PROJECT/settings.gradle.kts"
           test -f "$PROJECT/gradlew"
 
-          echo "Prime Motion ZIP validated."
-
       - name: Download original AbsentMotion source
         shell: bash
         run: |
@@ -137,7 +135,6 @@ jobs:
 
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 
-          # Avoid the previous exit code 141 issue.
           set +o pipefail
           yes | "$SDKMANAGER" --licenses
           set -o pipefail
@@ -151,14 +148,10 @@ jobs:
 
           test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2"
 
-          # Compatibility path required by apk_check.py.
-          rm -rf "$ANDROID_HOME/build-tools/37.0.0"
-          ln -s "$ANDROID_HOME/build-tools/35.0.0" \
+          # Compatibility path used by the project checker.
+          ln -sfn \
+            "$ANDROID_HOME/build-tools/35.0.0" \
             "$ANDROID_HOME/build-tools/37.0.0"
-
-          test -x "$ANDROID_HOME/build-tools/37.0.0/aapt2"
-
-          echo "Android SDK setup completed."
 
       - name: Prepare source
         shell: bash
@@ -198,32 +191,74 @@ jobs:
             --no-daemon \
             --stacktrace
 
-      - name: Verify APK
+      - name: Verify unsigned APK
         shell: bash
         working-directory: PrimeMotionSource
         run: |
           set -euo pipefail
 
-          APK_DIR="android/build/outputs/apk/compat/release"
-          APK="$APK_DIR/app-compat-release-unsigned.apk"
+          APK="android/build/outputs/apk/compat/release/app-compat-release-unsigned.apk"
 
           test -s "$APK"
-
-          echo "APK found:"
-          ls -lh "$APK"
-
-          test -x "$ANDROID_HOME/build-tools/37.0.0/aapt2"
 
           python3 tools/apk_check.py --unsigned "$APK"
           python3 tools/api_floor.py --min 26 "$APK"
 
-          echo "APK verification completed."
+      - name: Sign APK for Android installation
+        shell: bash
+        working-directory: PrimeMotionSource
+        run: |
+          set -euo pipefail
 
-      - name: Upload Prime Motion APK
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          APK_DIR="android/build/outputs/apk/compat/release"
+
+          UNSIGNED="$APK_DIR/app-compat-release-unsigned.apk"
+          ALIGNED="$APK_DIR/app-compat-release-aligned.apk"
+          SIGNED="$APK_DIR/PrimeMotion-release.apk"
+
+          KEYSTORE="/tmp/prime-motion-debug.keystore"
+
+          test -s "$UNSIGNED"
+
+          # Generate a signing key for this build.
+          keytool -genkeypair \
+            -keystore "$KEYSTORE" \
+            -storepass android \
+            -keypass android \
+            -alias androiddebugkey \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+          # Align APK before signing.
+          "$BUILD_TOOLS/zipalign" -f -v 4 \
+            "$UNSIGNED" "$ALIGNED"
+
+          # Sign APK.
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$KEYSTORE" \
+            --ks-key-alias androiddebugkey \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --out "$SIGNED" \
+            "$ALIGNED"
+
+          # Verify APK signature.
+          "$BUILD_TOOLS/apksigner" verify \
+            --verbose \
+            --print-certs \
+            "$SIGNED"
+
+          test -s "$SIGNED"
+          ls -lh "$SIGNED"
+
+      - name: Upload signed Prime Motion APK
         if: always() && !cancelled()
         uses: actions/upload-artifact@v4
         with:
-          name: Prime-Motion-APK
-          path: PrimeMotionSource/android/build/outputs/apk/compat/release/*.apk
+          name: Prime-Motion-Installable-APK
+          path: PrimeMotionSource/android/build/outputs/apk/compat/release/PrimeMotion-release.apk
           if-no-files-found: error
           retention-days: 14
