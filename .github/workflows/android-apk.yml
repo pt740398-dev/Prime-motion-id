@@ -6,6 +6,12 @@ on:
     branches:
       - main
       - master
+    paths:
+      - "PrimeMotion.part00"
+      - "PrimeMotion.part01"
+      - "PrimeMotion.part02"
+      - "PrimeMotion.part03"
+      - ".github/workflows/android-apk.yml"
 
 permissions:
   contents: read
@@ -40,66 +46,53 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Reassemble and validate project ZIP
+      - name: Reassemble and validate Prime Motion source
         shell: bash
         run: |
           set -euo pipefail
-
-          for part in \
-            PrimeMotion.part00 \
-            PrimeMotion.part01 \
-            PrimeMotion.part02 \
-            PrimeMotion.part03
-          do
-            test -s "$GITHUB_WORKSPACE/$part"
+          for part in PrimeMotion.part00 PrimeMotion.part01 PrimeMotion.part02 PrimeMotion.part03; do
+            test -s "$GITHUB_WORKSPACE/$part" || {
+              echo "::error::Missing source archive part: $part"
+              exit 1
+            }
           done
 
-          cat \
-            PrimeMotion.part00 \
-            PrimeMotion.part01 \
-            PrimeMotion.part02 \
-            PrimeMotion.part03 \
-            > /tmp/PrimeMotion_Rebranded.zip
+          cat PrimeMotion.part00 PrimeMotion.part01 PrimeMotion.part02 PrimeMotion.part03 \
+            > /tmp/PrimeMotion_Fixed.zip
 
-          unzip -tq /tmp/PrimeMotion_Rebranded.zip
-
+          unzip -tq /tmp/PrimeMotion_Fixed.zip
           mkdir -p /tmp/prime-motion-archive
-          unzip -q /tmp/PrimeMotion_Rebranded.zip \
-            -d /tmp/prime-motion-archive
+          unzip -q /tmp/PrimeMotion_Fixed.zip -d /tmp/prime-motion-archive
 
           PROJECT="/tmp/prime-motion-archive/PrimeMotion"
           test -f "$PROJECT/settings.gradle.kts"
           test -f "$PROJECT/gradlew"
+          test -f "$PROJECT/android/src/main/kotlin/app/absentmotion/MainActivity.kt"
+          grep -q '^import androidx.compose.animation.core.animateFloat$' \
+            "$PROJECT/android/src/main/kotlin/app/absentmotion/MainActivity.kt"
 
-      - name: Download original source
+      - name: Download original source and submodules
         shell: bash
         run: |
           set -euo pipefail
-
           SOURCE_DIR="$GITHUB_WORKSPACE/PrimeMotionSource"
           UPSTREAM_COMMIT="3fc307eb166f91747d4fd90a08c8967c25f4a6f6"
 
-          git clone --no-checkout \
-            https://github.com/Comett1225/AbsentMotion.git \
-            "$SOURCE_DIR"
-
+          git clone --no-checkout https://github.com/Comett1225/AbsentMotion.git "$SOURCE_DIR"
           git -C "$SOURCE_DIR" fetch --depth 1 origin "$UPSTREAM_COMMIT"
           git -C "$SOURCE_DIR" checkout --detach FETCH_HEAD
-
           git -C "$SOURCE_DIR" submodule sync --recursive
           git -C "$SOURCE_DIR" submodule update --init --recursive
 
-      - name: Apply Prime Motion project
+      - name: Apply Prime Motion source
         shell: bash
         run: |
           set -euo pipefail
-
           SOURCE_DIR="$GITHUB_WORKSPACE/PrimeMotionSource"
           PROJECT="/tmp/prime-motion-archive/PrimeMotion"
 
           cp -a "$PROJECT/." "$SOURCE_DIR/"
           cd "$SOURCE_DIR"
-
           test -f settings.gradle.kts
           test -f gradlew
           test -f tools/build_skia.sh
@@ -114,35 +107,25 @@ jobs:
         working-directory: PrimeMotionSource
         run: |
           set -euo pipefail
-
           python3 - <<'PY'
           import pathlib
           import re
           import xml.etree.ElementTree as ET
 
           root = pathlib.Path("shared/res")
-
           for path in root.rglob("strings.xml"):
               content = path.read_text(encoding="utf-8")
-
-              # Restore the original resource key if it was changed
-              # into a display name containing a space.
               content = re.sub(
                   r'(<string\s+name=")Prime Motion(")',
                   r'\1AbsentMotion\2',
                   content
               )
-
               path.write_text(content, encoding="utf-8")
-
               tree = ET.parse(path)
               for element in tree.getroot():
                   name = element.attrib.get("name")
                   if name and not re.fullmatch(r"[a-zA-Z0-9_.]+", name):
-                      raise SystemExit(
-                          f"Invalid Android resource name: {name!r} in {path}"
-                      )
-
+                      raise SystemExit(f"Invalid Android resource name: {name!r} in {path}")
           print("Android string resources validated.")
           PY
 
@@ -150,52 +133,39 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           mkdir -p "$ANDROID_HOME/cmdline-tools"
-
-          curl -fsSL \
-            -o /tmp/cmdline-tools.zip \
+          curl -fsSL -o /tmp/cmdline-tools.zip \
             https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
-
           echo '2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  /tmp/cmdline-tools.zip' \
             | sha256sum -c -
 
           mkdir -p /tmp/cmdline-tools
           unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools
-
-          mv /tmp/cmdline-tools/cmdline-tools \
-            "$ANDROID_HOME/cmdline-tools/latest"
+          mv /tmp/cmdline-tools/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
 
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-
           set +o pipefail
           yes | "$SDKMANAGER" --licenses
           set -o pipefail
 
           "$SDKMANAGER" \
             "platform-tools" \
-            "platforms;android-35" \
+            "platforms;android-37" \
             "build-tools;35.0.0" \
             "cmake;3.31.6" \
             "ndk;30.0.16248370"
 
           test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2"
-
-          ln -sfn \
-            "$ANDROID_HOME/build-tools/35.0.0" \
-            "$ANDROID_HOME/build-tools/37.0.0"
+          ln -sfn "$ANDROID_HOME/build-tools/35.0.0" "$ANDROID_HOME/build-tools/37.0.0"
 
       - name: Prepare source
         shell: bash
         working-directory: PrimeMotionSource
         run: |
           set -euo pipefail
-
           if [[ -f gradle.properties ]]; then
-            printf '\norg.gradle.java.home=%s\n' "$JAVA_HOME" \
-              >> gradle.properties
+            printf '\norg.gradle.java.home=%s\n' "$JAVA_HOME" >> gradle.properties
           fi
-
           chmod +x gradlew
           find tools -type f -name "*.sh" -exec chmod +x {} +
           find third_party -type f -name "*.sh" -exec chmod +x {} +
@@ -212,28 +182,22 @@ jobs:
         working-directory: PrimeMotionSource
         run: |
           set -euo pipefail
-          bash third_party/FFamp/third_party/build_android.sh \
-            build/ffamp-android
+          bash third_party/FFamp/third_party/build_android.sh build/ffamp-android
 
       - name: Build Prime Motion APK
         shell: bash
         working-directory: PrimeMotionSource
         run: |
           set -euo pipefail
-          ./gradlew :app:assembleCompatRelease \
-            --no-daemon \
-            --stacktrace
+          ./gradlew :app:assembleCompatRelease --no-daemon --stacktrace
 
       - name: Verify unsigned APK
         shell: bash
         working-directory: PrimeMotionSource
         run: |
           set -euo pipefail
-
           APK="android/build/outputs/apk/compat/release/app-compat-release-unsigned.apk"
-
           test -s "$APK"
-
           python3 tools/apk_check.py --unsigned "$APK"
           python3 tools/api_floor.py --min 26 "$APK"
 
@@ -242,18 +206,14 @@ jobs:
         working-directory: PrimeMotionSource
         run: |
           set -euo pipefail
-
           BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
           APK_DIR="android/build/outputs/apk/compat/release"
-
           UNSIGNED="$APK_DIR/app-compat-release-unsigned.apk"
           ALIGNED="$APK_DIR/app-compat-release-aligned.apk"
           SIGNED="$APK_DIR/PrimeMotion-release.apk"
-
           KEYSTORE="/tmp/prime-motion-debug.keystore"
 
           test -s "$UNSIGNED"
-
           keytool -genkeypair \
             -keystore "$KEYSTORE" \
             -storepass android \
@@ -262,24 +222,16 @@ jobs:
             -keyalg RSA \
             -keysize 2048 \
             -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+            -dname "CN=Prime Motion,O=Prime Motion,C=IN"
 
-          "$BUILD_TOOLS/zipalign" -f -v 4 \
-            "$UNSIGNED" "$ALIGNED"
-
+          "$BUILD_TOOLS/zipalign" -f -v 4 "$UNSIGNED" "$ALIGNED"
           "$BUILD_TOOLS/apksigner" sign \
             --ks "$KEYSTORE" \
             --ks-key-alias androiddebugkey \
             --ks-pass pass:android \
             --key-pass pass:android \
-            --out "$SIGNED" \
-            "$ALIGNED"
-
-          "$BUILD_TOOLS/apksigner" verify \
-            --verbose \
-            --print-certs \
-            "$SIGNED"
-
+            --out "$SIGNED" "$ALIGNED"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$SIGNED"
           test -s "$SIGNED"
           ls -lh "$SIGNED"
 
