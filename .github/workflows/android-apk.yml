@@ -37,11 +37,25 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           apt-get update
+
           apt-get install -y --no-install-recommends \
-            bash git ca-certificates curl unzip xz-utils bzip2 \
-            python3 build-essential clang lld ninja-build \
+            bash \
+            git \
+            ca-certificates \
+            curl \
+            unzip \
+            xz-utils \
+            bzip2 \
+            python3 \
+            build-essential \
+            clang \
+            lld \
+            ninja-build \
             openjdk-21-jdk-headless
+
+          java -version
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -70,21 +84,30 @@ jobs:
             PrimeMotion.part03 \
             > /tmp/PrimeMotion_Fixed.zip
 
+          echo "Checking ZIP integrity..."
           unzip -tq /tmp/PrimeMotion_Fixed.zip
 
           mkdir -p /tmp/prime-motion-archive
-          unzip -q /tmp/PrimeMotion_Fixed.zip \
+
+          unzip -q \
+            /tmp/PrimeMotion_Fixed.zip \
             -d /tmp/prime-motion-archive
 
           PROJECT="/tmp/prime-motion-archive/PrimeMotion"
 
           test -f "$PROJECT/settings.gradle.kts"
           test -f "$PROJECT/gradlew"
-          test -f "$PROJECT/android/src/main/kotlin/app/absentmotion/MainActivity.kt"
+
+          MAIN_ACTIVITY="$PROJECT/android/src/main/kotlin/app/absentmotion/MainActivity.kt"
+
+          test -f "$MAIN_ACTIVITY"
 
           grep -q \
             '^import androidx.compose.animation.core.animateFloat$' \
-            "$PROJECT/android/src/main/kotlin/app/absentmotion/MainActivity.kt"
+            "$MAIN_ACTIVITY" || {
+              echo "::error::animateFloat import is missing."
+              exit 1
+            }
 
           echo "Prime Motion source archive validated."
 
@@ -94,17 +117,26 @@ jobs:
           set -euo pipefail
 
           SOURCE_DIR="$GITHUB_WORKSPACE/PrimeMotionSource"
+
           UPSTREAM_COMMIT="3fc307eb166f91747d4fd90a08c8967c25f4a6f6"
 
-          git clone --no-checkout \
+          git clone \
+            --no-checkout \
             https://github.com/Comett1225/AbsentMotion.git \
             "$SOURCE_DIR"
 
-          git -C "$SOURCE_DIR" fetch --depth 1 origin "$UPSTREAM_COMMIT"
+          git -C "$SOURCE_DIR" fetch \
+            --depth 1 \
+            origin \
+            "$UPSTREAM_COMMIT"
+
           git -C "$SOURCE_DIR" checkout --detach FETCH_HEAD
 
           git -C "$SOURCE_DIR" submodule sync --recursive
-          git -C "$SOURCE_DIR" submodule update --init --recursive
+
+          git -C "$SOURCE_DIR" submodule update \
+            --init \
+            --recursive
 
       - name: Apply Prime Motion source
         shell: bash
@@ -124,8 +156,18 @@ jobs:
           test -f tools/build_gn.sh
 
           chmod +x gradlew
-          find tools -type f -name "*.sh" -exec chmod +x {} +
-          find third_party -type f -name "*.sh" -exec chmod +x {} +
+
+          find tools \
+            -type f \
+            -name "*.sh" \
+            -exec chmod +x {} +
+
+          find third_party \
+            -type f \
+            -name "*.sh" \
+            -exec chmod +x {} +
+
+          echo "Prime Motion source applied."
 
       - name: Repair and validate Android string resources
         shell: bash
@@ -157,7 +199,8 @@ jobs:
                   name = element.attrib.get("name")
 
                   if name and not re.fullmatch(
-                      r"[a-zA-Z0-9_.]+", name
+                      r"[a-zA-Z0-9_.]+",
+                      name
                   ):
                       raise SystemExit(
                           f"Invalid Android resource name: {name!r} in {path}"
@@ -166,118 +209,123 @@ jobs:
           print("Android string resources validated.")
           PY
 
-      - name: Install Android SDK and NDK
+      - name: Install Android SDK API 37 and NDK
         shell: bash
         run: |
           set -euo pipefail
 
           mkdir -p "$ANDROID_HOME/cmdline-tools"
 
-          curl -fsSL -o /tmp/cmdline-tools.zip \
+          curl -fsSL \
+            -o /tmp/cmdline-tools.zip \
             https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
 
           echo '2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  /tmp/cmdline-tools.zip' \
             | sha256sum -c -
 
           mkdir -p /tmp/cmdline-tools
-          unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools
 
-          mv /tmp/cmdline-tools/cmdline-tools \
+          unzip -q \
+            /tmp/cmdline-tools.zip \
+            -d /tmp/cmdline-tools
+
+          mv \
+            /tmp/cmdline-tools/cmdline-tools \
             "$ANDROID_HOME/cmdline-tools/latest"
 
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 
+          test -x "$SDKMANAGER"
+
+          echo "Accepting Android SDK licenses..."
+
           set +o pipefail
-          yes | "$SDKMANAGER" --licenses
+          yes | "$SDKMANAGER" \
+            --sdk_root="$ANDROID_HOME" \
+            --licenses
           set -o pipefail
 
+          echo "Checking Android 17 preview packages..."
+
           "$SDKMANAGER" \
+            --sdk_root="$ANDROID_HOME" \
+            --list \
+            --channel=3 \
+            > /tmp/android-sdk-packages.txt
+
+          grep -Fq "platforms;android-37.0" \
+            /tmp/android-sdk-packages.txt || {
+              echo "::error::Android API 37 platform package is unavailable."
+              exit 1
+            }
+
+          grep -Fq "build-tools;37.0.0" \
+            /tmp/android-sdk-packages.txt || {
+              echo "::error::Android Build Tools 37.0.0 is unavailable."
+              exit 1
+            }
+
+          echo "Installing Android SDK packages..."
+
+          "$SDKMANAGER" \
+            --sdk_root="$ANDROID_HOME" \
+            --channel=3 \
             "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0" \
+            "platforms;android-37.0" \
+            "build-tools;37.0.0" \
             "cmake;3.31.6" \
             "ndk;30.0.16248370"
 
-          test -d "$ANDROID_HOME/platforms/android-35"
-          test -x "$ANDROID_HOME/build-tools/35.0.0/aapt2"
+          echo "Verifying installed SDK packages..."
 
-          mkdir -p "$ANDROID_HOME/build-tools"
-          ln -sfn \
-            "$ANDROID_HOME/build-tools/35.0.0" \
-            "$ANDROID_HOME/build-tools/37.0.0"
+          test -d "$ANDROID_HOME/platforms/android-37.0"
 
-      - name: Prepare source and match compile SDK
+          test -x \
+            "$ANDROID_HOME/build-tools/37.0.0/aapt2"
+
+          test -x \
+            "$ANDROID_HOME/build-tools/37.0.0/zipalign"
+
+          test -x \
+            "$ANDROID_HOME/build-tools/37.0.0/apksigner"
+
+          test -d "$ANDROID_NDK"
+
+          echo "Android API 37 SDK installation successful."
+
+      - name: Prepare source
         shell: bash
         working-directory: PrimeMotionSource
         run: |
           set -euo pipefail
 
-          python3 - <<'PY'
-          import pathlib
-          import re
-
-          extensions = {".gradle", ".kts"}
-          patterns = [
-              re.compile(
-                  r'(\bcompileSdk\b\s*(?:=\s*)?)(\d+)'
-              ),
-              re.compile(
-                  r'(\bcompileSdkVersion\b\s*\(?\s*)(\d+)'
-              ),
-          ]
-
-          changed = []
-
-          for path in pathlib.Path(".").rglob("*"):
-              if not path.is_file() or path.suffix not in extensions:
-                  continue
-
-              if any(part in {
-                  ".gradle", "build", ".git"
-              } for part in path.parts):
-                  continue
-
-              try:
-                  content = path.read_text(encoding="utf-8")
-              except UnicodeDecodeError:
-                  continue
-
-              original = content
-
-              for pattern in patterns:
-                  content = pattern.sub(
-                      lambda match: (
-                          match.group(1) + "35"
-                          if int(match.group(2)) > 35
-                          else match.group(0)
-                      ),
-                      content
-                  )
-
-              if content != original:
-                  path.write_text(content, encoding="utf-8")
-                  changed.append(str(path))
-
-          for path in changed:
-              print("Pinned compile SDK:", path)
-
-          print("Compile SDK compatibility check completed.")
-          PY
-
           if [[ -f gradle.properties ]]; then
-            printf '\norg.gradle.java.home=%s\n' "$JAVA_HOME" \
-              >> gradle.properties
+            if ! grep -q '^org.gradle.java.home=' gradle.properties; then
+              printf '\norg.gradle.java.home=%s\n' "$JAVA_HOME" \
+                >> gradle.properties
+            fi
           fi
 
           chmod +x gradlew
-          find tools -type f -name "*.sh" -exec chmod +x {} +
-          find third_party -type f -name "*.sh" -exec chmod +x {} +
+
+          find tools \
+            -type f \
+            -name "*.sh" \
+            -exec chmod +x {} +
+
+          find third_party \
+            -type f \
+            -name "*.sh" \
+            -exec chmod +x {} +
+
+          echo "Source preparation completed."
 
       - name: Build Skia
         shell: bash
         working-directory: PrimeMotionSource
         run: |
           set -euo pipefail
+
           bash tools/build_skia.sh compat
 
       - name: Build FFamp
@@ -285,7 +333,9 @@ jobs:
         working-directory: PrimeMotionSource
         run: |
           set -euo pipefail
-          bash third_party/FFamp/third_party/build_android.sh build/ffamp-android
+
+          bash third_party/FFamp/third_party/build_android.sh \
+            build/ffamp-android
 
       - name: Build Prime Motion APK
         shell: bash
@@ -293,7 +343,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          ./gradlew :app:assembleCompatRelease \
+          ./gradlew \
+            :app:assembleCompatRelease \
             --no-daemon \
             --stacktrace
 
@@ -308,7 +359,10 @@ jobs:
           test -s "$APK"
 
           python3 tools/apk_check.py --unsigned "$APK"
+
           python3 tools/api_floor.py --min 26 "$APK"
+
+          echo "Unsigned APK verification successful."
 
       - name: Sign APK
         shell: bash
@@ -316,7 +370,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/37.0.0"
+
           APK_DIR="android/build/outputs/apk/compat/release"
 
           UNSIGNED="$APK_DIR/app-compat-release-unsigned.apk"
@@ -337,11 +392,38 @@ jobs:
             -validity 10000 \
             -dname "CN=Prime Motion,O=Prime Motion,C=IN"
 
-          "$BUILD_TOOLS/zipalign" -f -v 4 \
-            "$UNSIGNED" "$ALIGNED"
+          "$BUILD_TOOLS/zipalign" \
+            -f \
+            -v \
+            4 \
+            "$UNSIGNED" \
+            "$ALIGNED"
 
           "$BUILD_TOOLS/apksigner" sign \
             --ks "$KEYSTORE" \
+            --ks-key-alias androiddebugkey \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --out "$SIGNED" \
+            "$ALIGNED"
+
+          "$BUILD_TOOLS/apksigner" verify \
+            --verbose \
+            --print-certs \
+            "$SIGNED"
+
+          test -s "$SIGNED"
+
+          ls -lh "$SIGNED"
+
+      - name: Upload signed Prime Motion APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Prime-Motion-Installable-APK
+          path: PrimeMotionSource/android/build/outputs/apk/compat/release/PrimeMotion-release.apk
+          if-no-files-found: error
+          retention-days: 14RE" \
             --ks-key-alias androiddebugkey \
             --ks-pass pass:android \
             --key-pass pass:android \
